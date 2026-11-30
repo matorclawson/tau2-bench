@@ -1,6 +1,6 @@
 import pytest
 
-from tau2.data_model.message import AssistantMessage, Tick, ToolCall
+from tau2.data_model.message import AssistantMessage, Tick, ToolCall, UserMessage
 from tau2.data_model.tasks import Action, RewardType, Task
 from tau2.environment.toolkit import ToolType
 from tau2.evaluator.evaluator_action import ActionEvaluator, FullDuplexActionEvaluator
@@ -66,3 +66,61 @@ def test_action_expectations_use_distinct_matching_calls(
     ]
     assert result.reward == float(all(expected_matches))
     assert result.reward_breakdown == {RewardType.ACTION: result.reward}
+
+
+@pytest.mark.parametrize(
+    "full_duplex", [False, True], ids=["half-duplex", "full-duplex"]
+)
+@pytest.mark.parametrize(("call_count", "expected_reward"), [(1, 0.0), (8, 1.0)])
+def test_eight_user_expectations_require_eight_call_occurrences(
+    full_duplex, call_count, expected_reward
+):
+    actions = [
+        Action(
+            action_id=f"request-{index}",
+            name="request_help",
+            arguments={},
+            compare_args=[],
+            requestor="user",
+        )
+        for index in range(8)
+    ]
+    actions.append(
+        Action(action_id="acknowledge", name="acknowledge_help", arguments={})
+    )
+    task = Task(
+        id="repeated-user-actions",
+        user_scenario={"instructions": "Request help."},
+        evaluation_criteria={"actions": actions, "reward_basis": [RewardType.ACTION]},
+    )
+    user_calls = [
+        ToolCall(
+            id=f"user-{index}",
+            name="request_help",
+            arguments={},
+            requestor="user",
+        )
+        for index in range(call_count)
+    ]
+    assistant_call = ToolCall(id="assistant", name="acknowledge_help", arguments={})
+    if full_duplex:
+        tick = Tick(
+            tick_id=0,
+            timestamp="0",
+            user_tool_calls=user_calls,
+            agent_tool_calls=[assistant_call],
+        )
+        result = FullDuplexActionEvaluator.calculate_reward(task, [tick])
+    else:
+        result = ActionEvaluator.calculate_reward(
+            task,
+            [
+                UserMessage(role="user", tool_calls=user_calls),
+                AssistantMessage(role="assistant", tool_calls=[assistant_call]),
+            ],
+        )
+
+    assert sum(check.action_match for check in result.action_checks[:8]) == call_count
+    assert result.action_checks[8].action_match
+    assert result.reward_breakdown == {RewardType.ACTION: expected_reward}
+    assert result.reward == expected_reward
